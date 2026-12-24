@@ -16,3 +16,7 @@ Use your own or authorized media.
 - Example local inspection: `ffprobe -v error -show_streams -show_format file.mp4`. AVC is listed as h264, AAC-LC as aac with LC profile.
 
 Conversion is best effort, not a guarantee of compatibility with every hardware encoder or editing application. The AAC conversion setting applies to Piko's existing separate DASH audio conversion path.
+
+## Build and install the test bundle
+
+Run the existing **Test pull request** workflow for this branch (Java/Gradle/Android build). After a successful run, download the `patches-bundle` artifact and extract its `.mpp` file. Import it as a local patch bundle in a compatible Morphe Manager version, then patch a supported Instagram APK with **Download media** selected. Keep your working patched APK and settings backup. This is a test build, not a published release; verify the acceptance checklist before making it your main patch source.
