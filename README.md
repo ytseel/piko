@@ -22,9 +22,18 @@ Starting with patches v3.0.0, Piko patches use [Morphe](https://morphe.software)
 
 Tap the button to add Piko as a patch source in Morphe Manager:
 
-<a href="https://morphe.software/add-source?github=crimera/piko">
+<a href="https://morphe.software/add-source?github=ytseel/piko">
   <img src="docs/images/add-to-morphe.svg" alt="Add to Morphe" height="48">
 </a>
+
+<!-- ytseel-custom -->
+> **Custom fork (ytseel/piko):** this build adds an opt-in
+> **Convert DASH video to H.264** setting for Instagram downloads
+> (Settings → Downloads, alongside Convert DASH audio to AAC) and is
+> synced weekly from [crimera/piko](https://github.com/crimera/piko).
+> Add **this** repository as the Morphe patch source and disable the
+> upstream Piko source to avoid duplicate patches.
+
 
 Then patch Twitter/X or Instagram:
 1. Tap X or Instagram app icon in Morphe
