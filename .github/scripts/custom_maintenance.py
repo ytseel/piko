@@ -20,6 +20,7 @@ Subcommands:
 
 import argparse
 import json
+import subprocess
 import re
 import sys
 from datetime import datetime, timezone
@@ -197,7 +198,8 @@ def cmd_verify(_args):
                 missing.append(f"{rel}: missing '{marker}'")
     pref_dir = ROOT / PREFERENCE_DIR
     toggle_found = any(
-        "piko_dash_video_h264" in p.read_text(encoding="utf-8")
+        "piko_dash_video_h264" in (text := p.read_text(encoding="utf-8"))
+        and "Settings.DASH_VIDEO_H264" in text
         for p in pref_dir.rglob("*.java")
     )
     if not toggle_found:
@@ -326,6 +328,37 @@ def cmd_metadata(args):
         fail("patches-list.json missing; generatePatchesList did not run.")
 
 
+def cmd_publish(args):
+    """Create the GitHub release and upload the bundle, surfacing the exact
+    API error as a workflow annotation if creation fails."""
+    tag = f"v{args.version}"
+    notes = Path(args.notes).read_text(encoding="utf-8")
+    payload = json.dumps({
+        "tag_name": tag,
+        "target_commitish": args.target,
+        "name": f"Piko {args.version} (custom H.264)",
+        "body": notes,
+        "draft": False,
+        "prerelease": False,
+        "make_latest": "true",
+    })
+    result = subprocess.run(
+        ["gh", "api", "-X", "POST", f"repos/{args.repo}/releases",
+         "--input", "-"],
+        input=payload, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        fail(f"Release creation failed for {tag}: {result.stderr.strip() or result.stdout.strip()}")
+    release = json.loads(result.stdout)
+    upload = subprocess.run(
+        ["gh", "release", "upload", tag, args.asset, "--repo", args.repo],
+        capture_output=True, text=True,
+    )
+    if upload.returncode != 0:
+        fail(f"Asset upload failed for {tag}: {upload.stderr.strip() or upload.stdout.strip()}")
+    print(f"Published {release.get('html_url', tag)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -338,6 +371,13 @@ def main():
     meta.add_argument("--repo", required=True)
     meta.add_argument("--notes", required=True)
     meta.set_defaults(func=cmd_metadata)
+    pub = sub.add_parser("publish")
+    pub.add_argument("--version", required=True)
+    pub.add_argument("--repo", required=True)
+    pub.add_argument("--notes", required=True)
+    pub.add_argument("--asset", required=True)
+    pub.add_argument("--target", required=True)
+    pub.set_defaults(func=cmd_publish)
     args = parser.parse_args()
     args.func(args)
 
