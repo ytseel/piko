@@ -1,0 +1,324 @@
+name: Custom Piko maintenance
+
+# Weekly sync of crimera/piko into this fork, preserving the custom
+# "Convert DASH video to H.264" feature, then build and publish a
+# Morphe-compatible release. See docs/custom-maintenance.md.
+#
+# Schedule: Mondays 09:00 IST (Asia/Kolkata, UTC+05:30) = 03:30 UTC.
+# Note: GitHub disables scheduled workflows in public forks until the
+# owner enables this workflow once in the Actions tab.
+
+on:
+  schedule:
+    - cron: "30 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: "Build and release even if upstream has not changed"
+        type: boolean
+        default: false
+  # Changing the automation itself runs it once, which is also how the
+  # first sync is performed. The skip logic below prevents a redundant
+  # release when upstream is already synced and published.
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/custom-maintenance.yml"
+      - ".github/scripts/custom_maintenance.py"
+
+permissions:
+  contents: write
+  packages: read
+  issues: write
+  # Lets the job disable upstream-only workflows in this fork and enable
+  # its own schedule (scheduled workflows start disabled in public forks).
+  actions: write
+
+concurrency:
+  group: custom-piko-maintenance
+  cancel-in-progress: false
+
+jobs:
+  maintain:
+    name: Sync upstream, build and release
+    if: github.repository == 'ytseel/piko'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      FORCE_BUILD: ${{ inputs.force_build || false }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Disable upstream-only workflows in this fork
+        run: |
+          # Upstream's release/Crowdin/PR workflows need upstream secrets
+          # and branches; they must never run here. The built-in token
+          # cannot edit workflow files, so disable them via the API.
+          for wf in release.yml crowdin_pull.yml crowdin_push.yml open_pull_request.yml; do
+            gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/disable"               && echo "Disabled ${wf}" || echo "Could not disable ${wf} (may already be disabled)"
+          done
+          gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/custom-maintenance.yml/enable"             && echo "Enabled custom-maintenance schedule" || echo "Could not enable schedule via API"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0"
+
+      - name: Cache Gradle
+        uses: burrunan/gradle-cache-action@v3
+
+      - name: Sync upstream and preserve custom feature
+        id: sync
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/crimera/piko.git 2>/dev/null \
+            || git remote set-url upstream https://github.com/crimera/piko.git
+          git fetch --no-tags upstream main
+          UPSTREAM_SHA="$(git rev-parse FETCH_HEAD)"
+          BASE_SHA="$(git merge-base HEAD "$UPSTREAM_SHA")"
+          echo "Upstream crimera/piko main: $UPSTREAM_SHA"
+          echo "Last synced upstream base: $BASE_SHA"
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" HEAD; then
+            echo "Upstream is already merged into main."
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            echo "::group::Merging upstream"
+            git merge --no-commit --no-ff "$UPSTREAM_SHA" || true
+            CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+            if [ -n "$CONFLICTS" ]; then
+              echo "Merge conflicts:"
+              echo "$CONFLICTS"
+              # Only generated metadata and upstream-only workflow files may
+              # be auto-resolved (upstream version, then regenerated /
+              # re-guarded below). Anything else stops the update so the
+              # custom feature is never blindly overwritten.
+              RESOLVABLE="patches-bundle.json patches-list.json CHANGELOG.md README.md gradle.properties .github/workflows/release.yml .github/workflows/crowdin_pull.yml .github/workflows/crowdin_push.yml .github/workflows/open_pull_request.yml"
+              UNRESOLVABLE=""
+              for f in $CONFLICTS; do
+                case " $RESOLVABLE " in
+                  *" $f "*) git checkout --theirs -- "$f" && git add -- "$f" ;;
+                  *) UNRESOLVABLE="${UNRESOLVABLE}${f}"$'\n' ;;
+                esac
+              done
+              if [ -n "$UNRESOLVABLE" ]; then
+                git merge --abort || true
+                {
+                  echo "Weekly upstream sync stopped: merge conflicts need manual resolution."
+                  echo
+                  echo "Upstream commit: $UPSTREAM_SHA"
+                  echo "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+                  echo
+                  echo "Conflicting files:"
+                  echo '```'
+                  printf '%s' "$UNRESOLVABLE"
+                  echo '```'
+                  echo "No build or release was published; the last successful release remains available."
+                } > /tmp/conflict-report.md
+                EXISTING="$(gh issue list --state open --search 'in:title "Upstream merge conflict"' --json number --jq '.[0].number // empty')"
+                if [ -n "$EXISTING" ]; then
+                  gh issue comment "$EXISTING" --body-file /tmp/conflict-report.md
+                else
+                  gh issue create --title "[custom-maintenance] Upstream merge conflict" --body-file /tmp/conflict-report.md
+                fi
+                echo "::error::Upstream merge conflicts in: $UNRESOLVABLE"
+                exit 1
+              fi
+            fi
+            echo "::endgroup::"
+          fi
+
+          echo "::group::Preserve custom H.264 feature"
+          # The built-in token may not create/update workflow files, so
+          # upstream workflow changes are excluded from the sync commit
+          # (review them manually if upstream changes its CI).
+          git restore --source=HEAD --staged --worktree -- .github/workflows/ || true
+          python3 .github/scripts/custom_maintenance.py apply-wiring
+          python3 .github/scripts/custom_maintenance.py readme
+          python3 .github/scripts/custom_maintenance.py verify
+          echo "::endgroup::"
+
+      - name: Decide version and whether to build
+        id: decide
+        run: |
+          set -euo pipefail
+          UPSTREAM_VERSION="$(sed -n 's/^version[[:space:]]*=[[:space:]]*//p' gradle.properties | tr -d '[:space:]')"
+          if ! echo "$UPSTREAM_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Unexpected upstream version in gradle.properties: $UPSTREAM_VERSION"
+            exit 1
+          fi
+          echo "Upstream version: $UPSTREAM_VERSION"
+          gh release list --limit 100 --json tagName --jq '.[].tagName' > /tmp/release-tags.txt || true
+          NEXT=1
+          while grep -qx "v${UPSTREAM_VERSION}-custom.${NEXT}" /tmp/release-tags.txt; do
+            NEXT=$((NEXT + 1))
+          done
+          VERSION="${UPSTREAM_VERSION}-custom.${NEXT}"
+          BUNDLE_VERSION="$(python3 -c "import json; print(json.load(open('patches-bundle.json')).get('version',''))" 2>/dev/null || echo '')"
+          echo "Current patches-bundle.json version: ${BUNDLE_VERSION:-none}"
+          echo "Next custom version: $VERSION"
+          echo "upstream_version=$UPSTREAM_VERSION" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          SKIP=false
+          if [ "${{ steps.sync.outputs.merged }}" = "true" ] && [ "$FORCE_BUILD" != "true" ]; then
+            if [ -n "$BUNDLE_VERSION" ] && grep -qx "v${BUNDLE_VERSION}" /tmp/release-tags.txt; then
+              SKIP=true
+              echo "No upstream changes and v${BUNDLE_VERSION} is already published. Skipping build."
+            else
+              echo "Upstream already merged but no matching published release; rebuilding to recover."
+            fi
+          fi
+          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Custom Piko maintenance"
+            echo "- Upstream: crimera/piko@${{ steps.sync.outputs.upstream_sha }} (v${UPSTREAM_VERSION})"
+            echo "- Custom version: ${VERSION}"
+            echo "- Skip build: ${SKIP}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Morphe patch bundle
+        if: steps.decide.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.decide.outputs.version }}"
+          # Build with the custom version so the .mpp manifest and file name
+          # match the release. gradle.properties itself is restored before
+          # committing, so the next upstream version bump merges cleanly.
+          sed -i "s/^version[[:space:]]*=.*/version = ${VERSION}/" gradle.properties
+          ./gradlew clean buildAndroid generatePatchesList \
+            :extensions:instagram:testDebugUnitTest --tests '*.RecommendedFlagsCatalogTest' \
+            --no-daemon
+          git checkout -- gradle.properties
+          BUNDLE="patches/build/libs/patches-${VERSION}.mpp"
+          if [ ! -s "$BUNDLE" ]; then
+            echo "::error::Expected bundle $BUNDLE was not produced:"
+            ls -la patches/build/libs/ || true
+            exit 1
+          fi
+          echo "Built $BUNDLE ($(stat -c%s "$BUNDLE") bytes)"
+          python3 - "$BUNDLE" <<'PY'
+          import sys, zipfile
+          path = sys.argv[1]
+          with zipfile.ZipFile(path) as z:
+              names = z.namelist()
+              bad = z.testzip()
+          print(f"{path}: {len(names)} entries, corrupt entry: {bad}")
+          if bad is not None or not names:
+              sys.exit("Bundle is not a valid zip archive")
+          PY
+          sha256sum "$BUNDLE" | tee /tmp/bundle.sha256
+
+      - name: Prepare release notes and Morphe metadata
+        if: steps.decide.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.decide.outputs.version }}"
+          UPSTREAM_VERSION="${{ steps.decide.outputs.upstream_version }}"
+          BASE_SHA="${{ steps.sync.outputs.base_sha }}"
+          UPSTREAM_SHA="${{ steps.sync.outputs.upstream_sha }}"
+          {
+            echo "## Piko ${VERSION} (custom)"
+            echo
+            echo "Custom build of [crimera/piko](https://github.com/crimera/piko) v${UPSTREAM_VERSION} with the opt-in **Convert DASH video to H.264** setting for Instagram downloads (Settings → Downloads, alongside Convert DASH audio to AAC). AV1 and other non-H.264 SDR video is converted to H.264 at the original resolution and timestamps; existing H.264 is copied unchanged, AAC-LC audio conversion is retained, and the original video is kept if transcoding fails."
+            echo
+            echo "### Upstream changes since last sync"
+            echo
+            if [ "$BASE_SHA" = "$UPSTREAM_SHA" ]; then
+              echo "- No new upstream commits; rebuild of the current upstream version."
+            else
+              git log --no-merges --pretty='- %s (%h)' "${BASE_SHA}..${UPSTREAM_SHA}" | head -n 100
+            fi
+            echo
+            echo "Upstream commit: ${UPSTREAM_SHA}"
+            echo
+            echo "Add this repository as a Morphe Manager patch source: https://morphe.software/add-source?github=ytseel/piko (disable the upstream Piko source to avoid duplicate patches)."
+          } > /tmp/release-notes.md
+          cat /tmp/release-notes.md
+          python3 .github/scripts/custom_maintenance.py metadata \
+            --version "$VERSION" --repo "$GITHUB_REPOSITORY" --notes /tmp/release-notes.md
+          python3 .github/scripts/generate_patches_readme.py \
+            "$GITHUB_REPOSITORY" main patches-list.json README.md
+          python3 .github/scripts/custom_maintenance.py verify
+          python3 -m json.tool patches-bundle.json > /dev/null
+          python3 -m json.tool patches-list.json > /dev/null
+          echo "Metadata verified for ${VERSION}"
+
+      - name: Commit sync and metadata
+        if: steps.decide.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.decide.outputs.version }}"
+          git add -A
+          if git diff --cached --quiet && [ ! -f .git/MERGE_HEAD ]; then
+            echo "Nothing to commit."
+          else
+            git commit -m "chore(custom): sync upstream v${{ steps.decide.outputs.upstream_version }}, release ${VERSION} [skip ci]"
+          fi
+          git push origin HEAD:main
+          echo "Pushed $(git rev-parse HEAD) to main"
+
+      - name: Publish GitHub release
+        if: steps.decide.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.decide.outputs.version }}"
+          BUNDLE="patches/build/libs/patches-${VERSION}.mpp"
+          if gh release view "v${VERSION}" > /dev/null 2>&1; then
+            echo "::error::Release v${VERSION} already exists; refusing to overwrite it."
+            exit 1
+          fi
+          gh release create "v${VERSION}" "$BUNDLE" \
+            --title "Piko ${VERSION} (custom H.264)" \
+            --notes-file /tmp/release-notes.md \
+            --target "$(git rev-parse HEAD)" \
+            --latest
+          echo "Published https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VERSION}"
+
+      - name: Verify published release and metadata
+        if: steps.decide.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.decide.outputs.version }}"
+          gh release view "v${VERSION}" --json tagName,url,isDraft,isPrerelease,assets \
+            --jq '{tag: .tagName, url: .url, draft: .isDraft, prerelease: .isPrerelease, assets: [.assets[] | {name, size}]}'
+          ASSET_SIZE="$(gh release view "v${VERSION}" --json assets --jq '.assets[] | select(.name == "patches-'"${VERSION}"'.mpp") | .size')"
+          if [ -z "$ASSET_SIZE" ] || [ "$ASSET_SIZE" -le 0 ]; then
+            echo "::error::Release asset patches-${VERSION}.mpp missing or empty"
+            exit 1
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/contents/patches-bundle.json?ref=main" \
+            -H "Accept: application/vnd.github.raw+json" > /tmp/published-bundle.json
+          python3 - "$VERSION" <<'PY'
+          import json, sys
+          version = sys.argv[1]
+          data = json.load(open("/tmp/published-bundle.json"))
+          assert data["version"] == version, data
+          assert data["download_url"].endswith(f"/v{version}/patches-{version}.mpp"), data
+          assert "ytseel/piko" in data["download_url"], data
+          print("Published patches-bundle.json verified:", data["version"], data["download_url"])
+          PY
+          {
+            echo "### Published"
+            echo "- Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VERSION}"
+            echo "- Bundle: patches-${VERSION}.mpp (${ASSET_SIZE} bytes)"
+            echo "- Morphe source: https://morphe.software/add-source?github=ytseel/piko"
+          } >> "$GITHUB_STEP_SUMMARY"
