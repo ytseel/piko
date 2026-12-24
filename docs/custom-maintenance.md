@@ -61,20 +61,24 @@ Each run:
 6. Verifies the published release asset and the committed
    `patches-bundle.json` (version and download URL).
 
-Upstream's own release/Crowdin/PR workflows are restricted to
-`crimera/piko` in this fork, so they never run here (they need upstream
-secrets and branches). The upstream *Test pull request* workflow still runs
-for pull requests against this fork.
+Upstream's own release/Crowdin/PR workflows are disabled in this fork by
+the maintenance job itself (they need upstream secrets and branches), and
+upstream changes to `.github/workflows/` are excluded from sync commits
+because the built-in Actions token may not edit workflow files — review
+upstream CI changes manually. The upstream *Test pull request* workflow
+still runs for pull requests against this fork.
 
 Permissions are the minimum the job needs (`contents: write`,
 `packages: read` for the Morphe/crimera GitHub Packages registries,
-`issues: write` for conflict reports), runs never overlap
+`issues: write` for conflict reports, `actions: write` to disable
+upstream-only workflows and enable this schedule), runs never overlap
 (concurrency group, no cancellation), and no secrets beyond the built-in
 `GITHUB_TOKEN` are used.
 
 ## One-time setup note
 
-GitHub disables **scheduled** workflows in public forks until the owner
-enables them. If the Monday run does not happen, open
+GitHub disables **scheduled** workflows in public forks until they are
+enabled. The maintenance job tries to enable its own schedule via the API
+on every run; if the Monday run still does not happen, open
 **Actions → Custom Piko maintenance** in this repository and click
 **Enable workflow** once. Manual runs work regardless.
