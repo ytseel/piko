@@ -46,6 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
+      GH_REPO: ytseel/piko
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       FORCE_BUILD: ${{ inputs.force_build || false }}
@@ -102,7 +103,12 @@ jobs:
           else
             echo "merged=false" >> "$GITHUB_OUTPUT"
             echo "::group::Merging upstream"
-            git merge --no-commit --no-ff "$UPSTREAM_SHA" || true
+            if ! git merge --no-commit --no-ff "$UPSTREAM_SHA"; then
+              if [ -z "$(git diff --name-only --diff-filter=U)" ]; then
+                echo "::error::Upstream merge failed without resolvable conflicts"
+                exit 1
+              fi
+            fi
             CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
             if [ -n "$CONFLICTS" ]; then
               echo "Merge conflicts:"
@@ -150,7 +156,7 @@ jobs:
           # The built-in token may not create/update workflow files, so
           # upstream workflow changes are excluded from the sync commit
           # (review them manually if upstream changes its CI).
-          git restore --source=HEAD --staged --worktree -- .github/workflows/ || true
+          git restore --source=HEAD --staged --worktree -- .github/workflows/
           python3 .github/scripts/custom_maintenance.py apply-wiring
           python3 .github/scripts/custom_maintenance.py readme
           python3 .github/scripts/custom_maintenance.py verify
@@ -166,7 +172,8 @@ jobs:
             exit 1
           fi
           echo "Upstream version: $UPSTREAM_VERSION"
-          gh release list --limit 100 --json tagName --jq '.[].tagName' > /tmp/release-tags.txt || true
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName' > /tmp/release-tags.txt
+          git ls-remote --tags origin 'refs/tags/v*-custom.*' | awk '{sub(/^refs\/tags\//, "", $2); print $2}' >> /tmp/release-tags.txt
           NEXT=1
           while grep -qx "v${UPSTREAM_VERSION}-custom.${NEXT}" /tmp/release-tags.txt; do
             NEXT=$((NEXT + 1))
@@ -180,7 +187,7 @@ jobs:
 
           SKIP=false
           if [ "${{ steps.sync.outputs.merged }}" = "true" ] && [ "$FORCE_BUILD" != "true" ]; then
-            if [ -n "$BUNDLE_VERSION" ] && grep -qx "v${BUNDLE_VERSION}" /tmp/release-tags.txt; then
+            if [ -n "$BUNDLE_VERSION" ] && gh release view "v${BUNDLE_VERSION}" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets --jq '(.isDraft | not) and (.isPrerelease | not) and any(.assets[]; .name == "patches-'"${BUNDLE_VERSION}"'.mpp" and .size > 0)' | grep -qx true; then
               SKIP=true
               echo "No upstream changes and v${BUNDLE_VERSION} is already published. Skipping build."
             else
@@ -245,7 +252,7 @@ jobs:
             if [ "$BASE_SHA" = "$UPSTREAM_SHA" ]; then
               echo "- No new upstream commits; rebuild of the current upstream version."
             else
-              git log --no-merges --pretty='- %s (%h)' "${BASE_SHA}..${UPSTREAM_SHA}" | head -n 100
+              git log -n 100 --no-merges --pretty='- %s (%h)' "${BASE_SHA}..${UPSTREAM_SHA}"
             fi
             echo
             echo "Upstream commit: ${UPSTREAM_SHA}"
@@ -262,7 +269,15 @@ jobs:
           python3 -m json.tool patches-list.json > /dev/null
           echo "Metadata verified for ${VERSION}"
 
-      - name: Commit sync and metadata
+      - name: Upload testable patch bundle
+        if: steps.decide.outputs.skip != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: patches-bundle
+          path: patches/build/libs/*.mpp
+          if-no-files-found: error
+
+      - name: Commit candidate locally (keep main metadata unchanged until release succeeds)
         if: steps.decide.outputs.skip != 'true'
         run: |
           set -euo pipefail
@@ -273,32 +288,48 @@ jobs:
           else
             git commit -m "chore(custom): sync upstream v${{ steps.decide.outputs.upstream_version }}, release ${VERSION} [skip ci]"
           fi
-          git push origin HEAD:main
-          echo "Pushed $(git rev-parse HEAD) to main"
+          # Push the candidate commit via its immutable version tag, not main.
+          git tag "v${VERSION}"
+          git push origin "refs/tags/v${VERSION}"
 
-      - name: Publish GitHub release
+      - name: Publish and verify GitHub release
         if: steps.decide.outputs.skip != 'true'
         run: |
           set -euo pipefail
           VERSION="${{ steps.decide.outputs.version }}"
           BUNDLE="patches/build/libs/patches-${VERSION}.mpp"
-          if gh release view "v${VERSION}" > /dev/null 2>&1; then
-            echo "::error::Release v${VERSION} already exists; refusing to overwrite it."
+          TAG="v${VERSION}"
+          REPO="$GITHUB_REPOSITORY"
+          if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+            echo "::error::Release $TAG already exists; refusing to overwrite it."
             exit 1
           fi
-          gh release create "v${VERSION}" "$BUNDLE" \
+          gh release create "$TAG" "$BUNDLE" --repo "$REPO" \
             --title "Piko ${VERSION} (custom H.264)" \
-            --notes-file /tmp/release-notes.md \
-            --target "$(git rev-parse HEAD)" \
-            --latest
-          echo "Published https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VERSION}"
+            --notes-file /tmp/release-notes.md --verify-tag --draft
+          EXPECTED_SIZE="$(stat -c%s "$BUNDLE")"
+          ASSET_SIZE="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[] | select(.name == "patches-'${VERSION}'.mpp") | .size')"
+          if [ "$ASSET_SIZE" != "$EXPECTED_SIZE" ]; then
+            echo "::error::Draft release asset missing or wrong size; not publishing."
+            exit 1
+          fi
+          gh release edit "$TAG" --repo "$REPO" --draft=false --latest
+          gh release view "$TAG" --repo "$REPO" --json isDraft,isPrerelease,assets --jq '(.isDraft | not) and (.isPrerelease | not) and any(.assets[]; .name == "patches-'${VERSION}'.mpp" and .size > 0)' | grep -qx true
+          echo "Published https://github.com/${REPO}/releases/tag/$TAG"
+
+      - name: Push verified release metadata and upstream sync to main
+        if: steps.decide.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          git push origin HEAD:main
+          echo "Pushed $(git rev-parse HEAD) to main"
 
       - name: Verify published release and metadata
         if: steps.decide.outputs.skip != 'true'
         run: |
           set -euo pipefail
           VERSION="${{ steps.decide.outputs.version }}"
-          gh release view "v${VERSION}" --json tagName,url,isDraft,isPrerelease,assets \
+          gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" --json tagName,url,isDraft,isPrerelease,assets \
             --jq '{tag: .tagName, url: .url, draft: .isDraft, prerelease: .isPrerelease, assets: [.assets[] | {name, size}]}'
           ASSET_SIZE="$(gh release view "v${VERSION}" --json assets --jq '.assets[] | select(.name == "patches-'"${VERSION}"'.mpp") | .size')"
           if [ -z "$ASSET_SIZE" ] || [ "$ASSET_SIZE" -le 0 ]; then
