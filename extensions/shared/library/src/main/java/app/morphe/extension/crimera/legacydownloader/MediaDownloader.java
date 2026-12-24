@@ -402,7 +402,7 @@ public final class MediaDownloader {
                                 Notification.Builder builder, int notificationId, boolean retry,
                                 Map<String, File> staged, List<DownloadRequest.Source> remaining) throws Exception {
         boolean cacheOnly = source.cacheOnly;
-        if (source.audioUrl == null && request.metadata == null) {
+        if (source.audioUrl == null && request.metadata == null && !request.videoToH264) {
             // Plain downloads also support providers offering write-only streams, not seekable files.
             DownloadOutput destination = truncate -> truncate
                     ? context.getContentResolver().openOutputStream(outputUri, "wt")
@@ -424,18 +424,29 @@ public final class MediaDownloader {
             media = downloadToCache(request, source.url, retry ? null : request.cachedMedia, cacheOnly,
                     cacheFiles, staged, remaining, builder, notificationId);
             List<File> inputs = new ArrayList<>();
-            inputs.add(media);
+            File video = request.videoToH264 ? toH264(media, cacheFiles, builder, notificationId) : media;
+            inputs.add(video);
+            if (source.audioUrl == null && request.metadata == null && video == media) {
+                // Preserve the original and support write-only document providers.
+                try (InputStream input = new FileInputStream(media)) {
+                    copyDownload(input, truncate -> context.getContentResolver().openOutputStream(outputUri,
+                            truncate ? "wt" : "w"), retry, false, -1, builder, notificationId);
+                }
+                return;
+            }
             if (source.audioUrl != null) {
                 File audio = downloadToCache(request, source.audioUrl, retry ? null : request.cachedAudio, cacheOnly,
                         cacheFiles, staged, remaining, builder, notificationId);
                 inputs.add(request.audioToAacLc ? toAacLc(audio, cacheFiles) : audio);
             }
-            Mp4Remuxer.write(inputs, openOutput(outputUri), request.metadata);
+            Mp4Remuxer.write(inputs, openOutput(outputUri), request.metadata,
+                    source.audioUrl == null && video != media ? media : null);
         } catch (Exception | LinkageError e) {
             if (failedStorage(e) || source.audioUrl != null || media == null
                     || !Mp4Remuxer.isReadableVideo(media)) throw e;
             // Keep a readable original without metadata when rewriting it failed.
             PikoUtils.logger(e);
+            if (request.videoToH264) showToast("H.264 conversion could not be saved; keeping the original video");
             copyRawFile(media, outputUri);
         } finally {
             for (File file : cacheFiles) deleteCacheFile(file);
@@ -620,6 +631,25 @@ public final class MediaDownloader {
         } catch (Exception | LinkageError e) {
             PikoUtils.logger(e);
             return audio;
+        }
+    }
+
+    private File toH264(File video, List<File> cacheFiles, Notification.Builder builder, int notificationId) {
+        try {
+            if (!H264Transcoder.needsConversion(video)) return video;
+            if (builder != null) {
+                builder.setContentText("Converting video to H.264").setProgress(0, 0, true);
+                notificationManager.notify(notificationId, builder.build());
+            }
+            File converted = File.createTempFile("piko-h264-", ".mp4", context.getCacheDir());
+            cacheFiles.add(converted);
+            H264Transcoder.transcode(video, converted);
+            if (!Mp4Remuxer.isReadableVideo(converted)) throw new IOException("Converted video is unreadable");
+            return converted;
+        } catch (Exception | LinkageError e) {
+            PikoUtils.logger(e);
+            showToast("H.264 conversion failed; keeping the original video");
+            return video;
         }
     }
 

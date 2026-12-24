@@ -487,6 +487,7 @@ public class DownloadUtils {
             request.audioUrl = variant == null ? null : variant.getAudioUrl();
             request.readDashIndexes = childMediaData.getDashIndexReader();
             request.audioToAacLc = Pref.dashAudioAacLc();
+            request.videoToH264 = Pref.dashVideoH264();
             DownloadSources.addVideoSources(request, childMediaData, variant);
         } else if (variant instanceof ImageResolution) {
             List<String> urls = ((ImageResolution) variant).getCandidateUrls();

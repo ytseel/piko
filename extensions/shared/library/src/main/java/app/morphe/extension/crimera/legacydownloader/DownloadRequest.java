@@ -162,6 +162,8 @@ public class DownloadRequest {
     public String audioUrl;
     /** Re-encodes xHE-AAC audio at {@link #audioUrl} as AAC-LC, which every player decodes; false merges it as served. */
     public boolean audioToAacLc;
+    /** Transcode non-AVC video to H.264 before saving; compatible AVC is copied unchanged. */
+    public boolean videoToH264;
     /** A complete file to try after the primary and alternate sources fail; null omits this final fallback. */
     public String fallbackUrl;
     /** Alternate renditions in retry order, before the legacy complete-file fallback. */

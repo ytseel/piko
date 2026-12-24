@@ -453,6 +453,10 @@ public class Pref {
         return SharedPref.getBooleanPref(Settings.DASH_AUDIO_AAC_LC);
     }
 
+    public static boolean dashVideoH264() {
+        return preferDashFormat() && SharedPref.getBooleanPref(Settings.DASH_VIDEO_H264);
+    }
+
     public static String downloadFileNameTemplate() {
         return removeLineBreaks(SharedPref.getStringPref(Settings.DOWNLOAD_FILE_NAME_TEMPLATE));
     }
