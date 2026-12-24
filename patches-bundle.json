@@ -1,5 +1,5 @@
 {
-  "created_at": "2026-12-24T11:48:57",
+  "created_at": "2026-12-24T12:06:15",
   "description": "## Piko 3.13.0-custom.1 (custom)\n\nCustom build of [crimera/piko](https://github.com/crimera/piko) v3.13.0 with the opt-in **Convert DASH video to H.264** setting for Instagram downloads (Settings \u2192 Downloads, alongside Convert DASH audio to AAC). AV1 and other non-H.264 SDR video is converted to H.264 at the original resolution and timestamps; existing H.264 is copied unchanged, AAC-LC audio conversion is retained, and the original video is kept if transcoding fails.\n\n### Upstream changes since last sync\n\n- No new upstream commits; rebuild of the current upstream version.\n\nUpstream commit: 6cde4acca8dea302d0ec2ac4d1a7ed7f2230e421\n\nAdd this repository as a Morphe Manager patch source: https://morphe.software/add-source?github=ytseel/piko (disable the upstream Piko source to avoid duplicate patches).",
   "download_url": "https://github.com/ytseel/piko/releases/download/v3.13.0-custom.1/patches-3.13.0-custom.1.mpp",
   "signature_download_url": "",
