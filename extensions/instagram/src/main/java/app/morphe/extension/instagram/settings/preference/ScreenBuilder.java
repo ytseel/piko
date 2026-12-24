@@ -985,6 +985,17 @@ public class ScreenBuilder {
         );
 
         addPreference(
+                helper.availableWhen(
+                        helper.switchPreference(
+                                str("piko_dash_video_h264"),
+                                str("piko_dash_video_h264_desc"),
+                                Settings.DASH_VIDEO_H264
+                        ),
+                        () -> SharedPref.getBooleanPref(Settings.PREFER_DASH_FORMAT)
+                )
+        );
+
+        addPreference(
                 helper.switchPreference(
                         str("piko_embed_download_metadata"),
                         str("piko_embed_download_metadata_desc"),

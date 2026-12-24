@@ -104,12 +104,23 @@ public final class Mp4Remuxer {
     /** Copies the tracks of {@code inputs} into {@code output}, which is closed afterwards. */
     public static void write(List<File> inputs, FileOutputStream output, @Nullable DownloadMetadata metadata)
             throws IOException {
+        write(inputs, output, metadata, null);
+    }
+
+    /** When replacing video from a combined file, keep its audio without duplicating its video. */
+    static void write(List<File> inputs, FileOutputStream output, @Nullable DownloadMetadata metadata,
+                      @Nullable File audioOnlyInput) throws IOException {
         List<MediaExtractor> extractors = new ArrayList<>();
         try (FileOutputStream outputStream = output) {
             for (File input : inputs) {
                 MediaExtractor extractor = new MediaExtractor();
                 extractors.add(extractor);
                 extractor.setDataSource(input.getAbsolutePath());
+            }
+            if (audioOnlyInput != null) {
+                MediaExtractor extractor = new MediaExtractor();
+                extractors.add(extractor);
+                extractor.setDataSource(audioOnlyInput.getAbsolutePath());
             }
             // The index is written once at the end: streamable output rewrites it every second
             // of media, which writes the file's size over again for a long video.
@@ -119,9 +130,11 @@ public final class Mp4Remuxer {
                 // Every track is registered before any sample is written. An input with no
                 // readable track fails the whole merge, rather than leaving a video out of its own file.
                 List<Map<Integer, Integer>> outputTracks = new ArrayList<>();
-                for (MediaExtractor extractor : extractors) {
-                    Map<Integer, Integer> tracks = addTracks(extractor, muxer);
-                    if (tracks.isEmpty()) {
+                for (int i = 0; i < extractors.size(); i++) {
+                    MediaExtractor extractor = extractors.get(i);
+                    boolean audioOnly = audioOnlyInput != null && i == inputs.size();
+                    Map<Integer, Integer> tracks = addTracks(extractor, muxer, audioOnly);
+                    if (tracks.isEmpty() && !audioOnly) {
                         throw new IOException("Input MP4 has no audio or video track this device can read");
                     }
                     outputTracks.add(tracks);
@@ -170,13 +183,13 @@ public final class Mp4Remuxer {
         addText(entries, "synopsis", value);
     }
 
-    private static Map<Integer, Integer> addTracks(MediaExtractor extractor, Mp4Muxer muxer)
+    private static Map<Integer, Integer> addTracks(MediaExtractor extractor, Mp4Muxer muxer, boolean audioOnly)
             throws Exception {
         Map<Integer, Integer> outputTracks = new HashMap<>();
         for (int trackIndex = 0; trackIndex < extractor.getTrackCount(); trackIndex++) {
             MediaFormat mediaFormat = extractor.getTrackFormat(trackIndex);
             String mimeType = mediaFormat.getString(MediaFormat.KEY_MIME);
-            if (mimeType == null || (!mimeType.startsWith("audio/") && !mimeType.startsWith("video/"))) {
+            if (mimeType == null || (!mimeType.startsWith("audio/") && (audioOnly || !mimeType.startsWith("video/")))) {
                 continue;
             }
             extractor.selectTrack(trackIndex);

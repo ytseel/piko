@@ -246,6 +246,8 @@
     <string name="piko_prefer_dash_format_desc">Downloads videos as the sharpest DASH rendition Instagram lists, up to 1080p AV1, instead of the 720p H.264 file</string>
     <string name="piko_dash_audio_aac_lc">Convert DASH audio to AAC</string>
     <string name="piko_dash_audio_aac_lc_desc">Re-encodes the xHE-AAC sound of DASH downloads as AAC-LC at 192 kbps, which every player can play</string>
+    <string name="piko_dash_video_h264">Convert DASH video to H.264</string>
+    <string name="piko_dash_video_h264_desc">Converts AV1 and other non-H.264 SDR videos to H.264 for video editors, keeping the original resolution. Uses more time and battery; saves the original if conversion fails.</string>
     <string name="piko_embed_download_metadata">Embed video metadata</string>
     <string name="piko_embed_download_metadata_desc">Adds the caption, post link, creator, and upload date to downloaded MP4 files</string>
     <string name="piko_download_conflict_policy">When media already exists</string>
